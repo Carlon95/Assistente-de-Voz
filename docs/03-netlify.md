@@ -22,7 +22,9 @@ Depois, em **Deploys → Trigger deploy**, publique de novo para as variáveis v
 
 ## 3.3 Chaves de API (grátis)
 1. **Gemini (a IA):** em aistudio.google.com, vá em **Get API key** e crie uma chave.
-2. **Groq (voz → texto):** em console.groq.com, vá em **API Keys** e crie uma chave.
+2. **Groq (voz → texto e conversa rápida):** em console.groq.com, vá em **API Keys** e crie uma chave.
+   A mesma chave serve para o Whisper (voz → texto) e para as respostas rápidas do modelo `openai/gpt-oss-20b`.
+   Para trocar o modelo, use o campo **Modelo de conversa (Groq)** no painel.
 3. Abra o seu site, entre com a `PANEL_PASSWORD` e, na aba **Sistema → Chaves de API**, cole as duas chaves e clique em **Salvar chaves**.
    A chave do Groq é enviada sozinha para o ESP32.
 

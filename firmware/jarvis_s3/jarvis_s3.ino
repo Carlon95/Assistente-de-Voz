@@ -3,8 +3,11 @@
  * J.A.R.V.I.S. — ESP32-S3 (N16R8) + Netlify, 100% gratis
  * ============================================================================
  * Diga "Jarvis" e fale (sem apertar nada):
- *   WakeNet (offline) -> fala limpa pelo AFE -> Groq Whisper (enquanto fala)
- *   -> Netlify /api/turn (Gemini + ferramentas) -> MP3 neural tocado enquanto chega.
+ *   WakeNet (offline) -> fala limpa pelo AFE -> Groq Whisper (enquanto fala) -> e ai, o mais rapido possivel:
+ *   1. Comandos do dia a dia (hora, data, volume, timer, alarme, "para"): o PROPRIO ESP32 entende
+ *      (local_intents.h) e responde com frases da flash (voice_cache.h). Sem IA e sem Netlify.
+ *   2. O resto vai ao Netlify /api/turn, que escolhe: regra direta (musica, casa, clima, Biblia...),
+ *      Groq gpt-oss-20b (conversa) ou Gemini + ferramentas. MP3 neural tocado enquanto chega.
  * "Jarvis" tambem interrompe o Jarvis enquanto ele fala (cancelamento de eco).
  * Alarmes, lembretes, timers e rotinas com horario rodam aqui, mesmo sem internet.
  * Botao: toque = falar/interromper | segurar 2 s = microfone mudo (privacidade).
@@ -31,6 +34,8 @@
 #include "listener.h"
 #include "net_link.h"
 #include "agenda.h"
+#include "local_intents.h"
+#include "voice_cache.h"
 
 Speaker speaker;
 Listener mic;
@@ -38,8 +43,13 @@ Netlify net;
 Groq groq;
 Agenda agenda;
 Preferences prefs;
+VoiceCache cache;
 
-uint32_t nextSyncAt = 4000, lastSyncOk = 0;
+uint32_t nextSyncAt = 4000, lastSyncOk = 0, nextCacheAt = 8000;
+// comandos resolvidos aqui (vao para a lista de conversas do painel no proximo sync)
+struct LocalLog { uint32_t ts; String user, reply; };
+LocalLog localLog[4];
+int nLocalLog = 0;
 int syncFails = 0;
 bool hot = false, busy = false, restartRequested = false, followUp = true, sensitiveWake = false;
 volatile bool buttonInterrupt = false;
@@ -97,6 +107,11 @@ void fillState(JsonObject st) {
   st["wake"] = mic.isReady() && mic.wakeEnabled;
   st["muted"] = (bool)mic.micMuted;
   st["wakes"] = (uint32_t)mic.wakeCount;
+  st["vc"] = cache.progress();                       // % das frases locais baixadas
+  if (nLocalLog) {
+    JsonArray lc = st.createNestedArray("lc");
+    for (int i = 0; i < nLocalLog; ++i) { JsonArray e = lc.createNestedArray(); e.add(localLog[i].ts); e.add(localLog[i].user); e.add(localLog[i].reply); }
+  }
 }
 
 // o player para a fala se o botao for tocado ou se alguem disser "Jarvis"
@@ -177,9 +192,10 @@ bool turn(const String& text) {
   doc.clear();
   const uint32_t t0 = millis();
   if (!net.request("POST", "/api/turn", "application/json", &body)) { speaker.error(); return false; }
+  bool filler = !net.waitData(FILLER_MS) && cache.queue("x9", speaker);   // "Um momento." se a nuvem demorar
   Head h;
   if (!net.readHead(h, 45000)) { Serial.println("❌ Netlify não respondeu"); speaker.error(); return false; }
-  Serial.printf("⚡ /api/turn HTTP %d em %u ms (%d partes)\n", h.status, (unsigned)(millis() - t0), h.parts);
+  Serial.printf("⚡ /api/turn HTTP %d em %u ms (%d partes, %s%s)\n", h.status, (unsigned)(millis() - t0), h.parts, h.via.c_str(), filler ? ", com 'Um momento'" : "");
   lastSyncOk = millis();
   runActionsHeader(h.actions);
   if (h.status == 401) { Serial.println("❌ DEVICE_TOKEN recusado pelo Netlify"); speaker.error(); net.finish(); return false; }
@@ -190,6 +206,108 @@ bool turn(const String& text) {
   bool ok = net.playBody(speaker) && playStoredParts(h.textId, 1, h.parts);
   if (ok) ok = speaker.drain(); else speaker.flush();
   return ok && h.listen;
+}
+
+// ---------------------------------------------------------------- comandos locais (sem nuvem)
+static void logLocal(const String& user, const String& reply) {
+  if (nLocalLog == 4) { for (int i = 1; i < 4; ++i) localLog[i - 1] = localLog[i]; nLocalLog = 3; }
+  localLog[nLocalLog++] = {(uint32_t)time(nullptr), user, reply};
+  agenda.dirty = true;                                // sobe para o painel no proximo sync
+}
+
+/** Fala juntando frases da flash; se faltar alguma, pede o texto ao Netlify; sem internet, so um bip. */
+static void speakLocal(const char* const* ids, int n, const String& text) {
+  led(LED_SPEAK);
+  if (!cache.say(ids, n, speaker) && !speakText(text)) speaker.ok();
+  ledIdle();
+}
+
+static void applyLocal(const char* json) {
+  StaticJsonDocument<256> d;
+  if (!deserializeJson(d, json)) agenda.apply(d.as<JsonObject>());
+}
+
+/** Executa o comando entendido pelo ESP32. false = melhor mandar para a nuvem. */
+bool runLocal(const LocalIntent& li, const String& said) {
+  char b[8][8];
+  const char* ids[8];
+  int n = 0;
+  auto add = [&](const char* fmt, int v) { snprintf(b[n], sizeof(b[n]), fmt, v); ids[n] = b[n]; ++n; };
+  char text[160] = "";
+  struct tm t;
+  switch (li.kind) {
+    case LI_TIME:
+      if (!agenda.timeValid() || !getLocalTime(&t, 50)) return false;
+      add("h%d", t.tm_hour); add("m%d", t.tm_min);
+      snprintf(text, sizeof(text), "Agora são %d horas e %d minutos.", t.tm_hour, t.tm_min);
+      break;
+    case LI_DATE:
+      if (!agenda.timeValid() || !getLocalTime(&t, 50)) return false;
+      add("w%d", t.tm_wday); add("d%d", t.tm_mday); add("o%d", t.tm_mon + 1);
+      snprintf(text, sizeof(text), "Hoje é %s, dia %d de %s.", vc::WD[t.tm_wday], t.tm_mday, vc::MO[t.tm_mon]);
+      break;
+    case LI_VOL_SET: case LI_VOL_UP: case LI_VOL_DOWN: {
+      int v = li.kind == LI_VOL_SET ? li.a : li.kind == LI_VOL_UP ? speaker.volume + 20 : speaker.volume - 20;
+      v = constrain((v + 5) / 10 * 10, li.kind == LI_VOL_SET ? 0 : 10, 100);
+      speaker.setVolume(v);
+      prefs.putInt("vol", v);
+      add("v%d", v / 10);
+      snprintf(text, sizeof(text), "Volume em %d por cento.", v);
+      break;
+    }
+    case LI_TIMER: {
+      char j[96];
+      snprintf(j, sizeof(j), "{\"t\":\"timer\",\"s\":%d,\"l\":\"%s\"}", li.a, li.label[0] ? li.label : "timer");
+      applyLocal(j);
+      int hh = li.a / 3600, mm = li.a % 3600 / 60, ss = li.a % 60;
+      ids[n++] = "x1";                                  // "Timer de"
+      if (hh) add("th%d", hh);
+      if (mm) { if (hh) ids[n++] = "x2"; add("tm%d", mm); }
+      if (ss) { if (hh || mm) ids[n++] = "x2"; add("ts%d", ss); }
+      ids[n++] = "x3";                                  // "iniciado."
+      String s = "Timer de";                           // o mesmo texto, caso falte alguma frase na flash
+      if (hh) s += String(" ") + hh + (hh > 1 ? " horas" : " hora");
+      if (mm) s += String(hh ? " e " : " ") + mm + (mm > 1 ? " minutos" : " minuto");
+      if (ss) s += String(hh || mm ? " e " : " ") + ss + " segundos";
+      snprintf(text, sizeof(text), "%s iniciado.", s.c_str());
+      break;
+    }
+    case LI_TIMER_CANCEL:
+      applyLocal("{\"t\":\"timer_clear\"}");
+      ids[n++] = "x6";
+      strcpy(text, "Timers cancelados.");
+      break;
+    case LI_ALARM: {
+      char j[96];
+      snprintf(j, sizeof(j), "{\"t\":\"alarm_add\",\"h\":%d,\"m\":%d,\"r\":%d,\"l\":\"Despertador\"}", li.a, li.b, li.daily ? 1 : 0);
+      applyLocal(j);
+      ids[n++] = "x4"; add("ah%d", li.a);               // "Alarme marcado" "as sete"
+      if (li.b) add("am%d", li.b);                      // "e trinta"
+      if (li.daily) ids[n++] = "x5";                    // "todos os dias."
+      snprintf(text, sizeof(text), "Alarme marcado para %02d:%02d%s.", li.a, li.b, li.daily ? ", todos os dias" : "");
+      break;
+    }
+    case LI_ALARM_CLEAR:
+      applyLocal("{\"t\":\"alarm_clear\"}");
+      ids[n++] = "x7";
+      strcpy(text, "Todos os alarmes foram apagados.");
+      break;
+    case LI_MIC_OFF:
+      setMuted(true);
+      ids[n++] = "x8";
+      strcpy(text, "Microfone desligado. Para religar, segure o botão por dois segundos.");
+      break;
+    case LI_STOP:
+      speaker.blip();
+      logLocal(said, "(ok)");
+      return true;
+    default:
+      return false;
+  }
+  Serial.printf("⚡ Local: %s\n", text);
+  speakLocal(ids, n, text);
+  logLocal(said, text);
+  return true;
 }
 
 /** Conversa: o microfone ja esta gravando (palavra "Jarvis", botao ou continuacao). */
@@ -206,6 +324,7 @@ void converse(const String& typed = "") {
       if (!text.length()) { speaker.noSpeech(); break; }
       Serial.printf("📝 Você (%u ms): %s\n", (unsigned)(millis() - t0), text.c_str());
     }
+    if (!text.startsWith("__") && runLocal(parseLocal(text.c_str()), text)) break;   // resolvido aqui mesmo
     buttonInterrupt = false;
     mic.wakeDetected = false;
     bool ask = turn(text);
@@ -263,6 +382,11 @@ void applyVoiceConfig(JsonObject cfg) {
   if (cfg.containsKey("we")) { mic.wakeEnabled = cfg["we"].as<bool>(); prefs.putBool("we", mic.wakeEnabled); }
   if (cfg.containsKey("bi")) { mic.bargeIn = cfg["bi"].as<bool>(); prefs.putBool("bi", mic.bargeIn); }
   if (cfg.containsKey("fu")) { followUp = cfg["fu"].as<bool>(); prefs.putBool("fu", followUp); }
+  if (cfg.containsKey("vv")) {                       // voz trocada no painel: refaz as frases da flash
+    String vv = cfg["vv"].as<String>();
+    if (vv != prefs.getString("vv", "")) prefs.putString("vv", vv);
+    cache.setVoice(vv);
+  }
   if (cfg.containsKey("ws") && cfg["ws"].as<bool>() != sensitiveWake) {
     prefs.putBool("ws", cfg["ws"].as<bool>());       // sensibilidade do WakeNet: vale no proximo boot
     restartRequested = true;
@@ -291,6 +415,7 @@ void doSync() {
   syncFails = 0;
   lastSyncOk = millis();
   agenda.dirty = false;
+  nLocalLog = 0;                                     // o painel ja recebeu os comandos locais
   DynamicJsonDocument r(8192);
   if (deserializeJson(r, resp)) { nextSyncAt = millis() + 60000; return; }
   hot = r["hot"] | false;
@@ -347,6 +472,8 @@ void setup() {
   speaker.setVolume(prefs.getInt("vol", DEFAULT_VOLUME_PCT));
   speaker.interrupt = speechInterrupt;
   agenda.begin(&prefs);
+  cache.begin(prefs.getString("vv", ""));
+  if (!cache.voiceVersion.length()) agenda.cfgVersion = 0;   // pede a config de novo para saber a voz atual
   mic.wakeEnabled = prefs.getBool("we", true);
   mic.bargeIn = prefs.getBool("bi", true);
   mic.micMuted = prefs.getBool("muted", false);
@@ -401,6 +528,13 @@ void loop() {
 
   if (agenda.dirty && (int32_t)(nextSyncAt - millis()) > 3000) nextSyncAt = millis() + 3000;
   if (WiFi.status() == WL_CONNECTED && !busy && (int32_t)(millis() - nextSyncAt) >= 0) doSync();
+
+  // frases locais: baixa um lote por vez, so com o Jarvis parado
+  if (!cache.ready && WiFi.status() == WL_CONNECTED && !busy && !mic.capturing() && !speaker.isSpeaking() &&
+      cache.voiceVersion.length() && (int32_t)(millis() - nextCacheAt) >= 0 && (int32_t)(nextSyncAt - millis()) > 4000) {
+    cache.step(net);
+    nextCacheAt = millis() + 1500;
+  }
 
   if (restartRequested && !busy) { speaker.ok(); delay(300); ESP.restart(); }
   delay(5);

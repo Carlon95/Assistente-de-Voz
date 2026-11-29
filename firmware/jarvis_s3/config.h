@@ -2,11 +2,11 @@
 // ============================================================================
 // J.A.R.V.I.S. — ESP32-S3 (N16R8) + Netlify, 100% gratis
 // ============================================================================
-// No ESP32-S3 (24 h, offline): palavra "Jarvis" (WakeNet), cancelamento de eco,
-//   supressao de ruido, deteccao de fim de fala, alarmes, lembretes, timers,
-//   horarios das rotinas, voz -> texto direto no Groq, player MP3.
-// No Netlify (sob demanda, plano free): IA Gemini + ferramentas, voz neural (Edge TTS),
-//   YouVersion, Spotify, casa inteligente, clima/noticias/cotacoes, painel.
+// No ESP32-S3 (24 h): palavra "Jarvis" (WakeNet, offline), cancelamento de eco, supressao de ruido,
+//   deteccao de fim de fala, alarmes, lembretes, timers, horarios das rotinas, voz -> texto direto
+//   no Groq, player MP3 e COMANDOS LOCAIS (hora, data, volume, timer, alarme) com frases na flash.
+// No Netlify (sob demanda, plano free): regras diretas (musica, casa, clima, Biblia...), conversa
+//   no Groq (gpt-oss-20b), Gemini + ferramentas, voz neural (Edge TTS), YouVersion, Spotify, painel.
 // WiFi, URL e token: copie secrets_local.example.h para secrets_local.h.
 // ============================================================================
 #if __has_include("secrets_local.h")
@@ -33,7 +33,7 @@
 #endif
 #define GROQ_STT_MODEL_DEFAULT "whisper-large-v3-turbo"
 #define HOSTNAME_MDNS        "jarvis"
-#define JARVIS_FW_VERSION    "5.0-s3"
+#define JARVIS_FW_VERSION    "6.0-s3"
 #define NTP_TZ               "<-03>3"   // Brasilia (GMT-3)
 
 // ==== Pinos (ESP32-S3-DevKitC-1). Evite 19/20 (USB), 26-37 (flash/PSRAM octal), 43/44 (UART0) ====
@@ -54,7 +54,8 @@
 #define MP3_RING_BYTES       (256 * 1024)   // ~42 s de MP3 48 kbps na PSRAM: troca de partes sem pausa
 #define CAPTURE_RING_BYTES   (MIC_SAMPLE_RATE * 2 * 14)  // 14 s de fala limpa na PSRAM
 #define MAX_RECORD_SECONDS   12
-#define END_SILENCE_MS       900        // fim da fala: 0,9 s de silencio (VAD do AFE)
+#define END_SILENCE_MS       750        // fim da fala: 0,75 s de silencio (VAD do AFE). Corta voce? suba para 900
+#define FILLER_MS            1300       // a nuvem demorou mais que isso: o Jarvis diz "Um momento."
 #define NO_SPEECH_MS         5000       // desiste se ninguem falar em 5 s
 #define DEFAULT_VOLUME_PCT   80
 

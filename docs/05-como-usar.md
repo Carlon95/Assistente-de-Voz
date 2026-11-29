@@ -4,6 +4,21 @@ Diga **“Jarvis”**, espere o bipe curto (cerca de meio segundo) e faça o ped
 Se a resposta terminar com uma pergunta, responda direto, sem repetir “Jarvis”.
 Para interromper enquanto ele fala, diga “Jarvis” de novo ou toque no botão.
 
+## Respostas instantâneas (sem nuvem)
+Estes pedidos o próprio ESP32 entende e responde na hora, com frases guardadas na memória dele:
+
+| Pedido | Exemplos |
+|---|---|
+| Hora e data | “que horas são?”, “que dia é hoje?” |
+| Volume | “aumenta o volume”, “volume 60”, “fala mais alto” |
+| Timer | “timer de 5 minutos”, “timer de 10 minutos para o arroz”, “cancela o timer” |
+| Alarme | “me acorda às 7”, “alarme às 6 e meia todo dia”, “apaga todos os alarmes” |
+| Outros | “desliga o microfone”, “para”, “obrigado” |
+
+> As frases são baixadas sozinhas no primeiro uso (leva alguns minutos) e de novo se você trocar a voz no painel.
+> O painel mostra o andamento em **Frases locais**. Enquanto não terminar, o Jarvis responde pela nuvem.
+> No alarme, diga **“todo dia”** para repetir. Sem isso, ele toca uma vez só.
+
 ## Exemplos de comandos
 | Área | Diga |
 |---|---|

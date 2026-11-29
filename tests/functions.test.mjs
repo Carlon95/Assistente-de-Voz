@@ -12,12 +12,18 @@ globalThis.__JARVIS_STORE__ = {
 };
 globalThis.__JARVIS_TTS__ = async function* (text) { yield new TextEncoder().encode(`MP3[${text.length}]`); };
 globalThis.__JARVIS_ENV__ = { PANEL_PASSWORD: "segredo", DEVICE_TOKEN: "tok123" };
-let geminiReply = null;
+let geminiReply = null, groqReply = null;
 const calls = [];
 globalThis.fetch = async (url, opts = {}) => {
   url = String(url); calls.push(url);
   const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "Content-Type": "application/json" } });
   if (url.includes("generativelanguage")) return J(geminiReply);
+  if (url.includes("api.groq.com/openai/v1/chat")) {
+    if (!groqReply) return J({ error: { message: "fora do ar" } }, 503);
+    const b = JSON.parse(opts.body);
+    calls.push("groq:" + b.model + ":" + (b.reasoning_effort || ""));
+    return J({ choices: [{ message: { content: groqReply } }] });
+  }
   if (url.includes("auth.youversionapi.com/token")) {
     const f = new URLSearchParams(opts.body);
     if (f.get("password") !== "certa") return J({ error: "invalid_grant", error_description: "Bad credentials" }, 400);
@@ -178,4 +184,68 @@ test("voz: 'Jarvis, desliga o microfone' vira acao mic off; painel religa", asyn
   const st = await (await api(req("/api/state", { headers: { cookie } }))).json();
   assert.equal(st.device.muted, true);
   assert.equal(st.device.psram, 7000);
+});
+
+// ---------------------------------------------------------------- caminho rapido
+const via = (r) => r.headers.get("x-via");
+const turnText = (text) => voice(req("/api/turn", { method: "POST", headers: DEV, body: { text } }));
+
+test("conversa livre vai para o Groq (gpt-oss-20b, esforco baixo), sem passar pelo Gemini", async () => {
+  groqReply = "A capital da Austrália é Camberra, senhor.";
+  geminiReply = { candidates: [{ content: { parts: [{ text: "NAO DEVIA" }] } }] };
+  const n = calls.length;
+  const r = await turnText("Jarvis, qual é a capital da Austrália?");
+  assert.equal(via(r), "groq");
+  assert.match(await r.text(), /^MP3\[/);
+  assert.ok(calls.slice(n).includes("groq:openai/gpt-oss-20b:low"));
+  assert.ok(!calls.slice(n).some((u) => u.includes("generativelanguage")));
+});
+
+test("Groq fora do ar: a mesma pergunta cai no Gemini", async () => {
+  groqReply = null;
+  geminiReply = { candidates: [{ content: { parts: [{ text: "Camberra." }] } }] };
+  const r = await turnText("qual é a capital da Austrália");
+  assert.equal(via(r), "gemini");
+});
+
+test("pedido com ferramenta (lembrete) pula o Groq e vai direto ao Gemini", async () => {
+  groqReply = "NAO DEVIA";
+  geminiReply = fnCall("assistant_tools", { action: "reminder_add", query: "ligar pro banco", minutes: 10 });
+  const r = await turnText("me lembra de ligar pro banco daqui a 10 minutos");
+  assert.equal(via(r), "gemini");
+  assert.equal(JSON.parse(Buffer.from(r.headers.get("x-actions"), "base64url").toString())[0].t, "rem_add");
+});
+
+test("regras diretas: musica e lista respondem sem IA", async () => {
+  groqReply = "NAO DEVIA";
+  geminiReply = { candidates: [{ content: { parts: [{ text: "NAO DEVIA" }] } }] };
+  const n = calls.length;
+  let r = await turnText("Jarvis, pausa a música.");
+  assert.equal(via(r), "regra");
+  r = await turnText("coloca ovos na lista de compras");
+  assert.equal(via(r), "regra");
+  const d = await (await api(req("/api/assistant/data", { headers: { cookie } }))).json();
+  assert.ok(d.lists.compras.some((i) => i.text === "ovos"));
+  assert.ok(!calls.slice(n).some((u) => u.includes("generativelanguage") || u.startsWith("groq:")));
+});
+
+test("/api/clips gera varias frases curtas numa resposta so", async () => {
+  const r = await voice(req("/api/clips", { method: "POST", headers: DEV, body: { texts: ["Agora são sete horas", "e meia.", "Pronto."] } }));
+  assert.equal(r.status, 200);
+  const sizes = r.headers.get("x-clip-sizes").split(",").map(Number);
+  assert.equal(sizes.length, 3);
+  const buf = Buffer.from(await r.arrayBuffer());
+  assert.equal(buf.length, sizes.reduce((a, b) => a + b, 0));
+  assert.equal(buf.subarray(0, sizes[0]).toString(), "MP3[20]");
+  assert.equal((await voice(req("/api/clips", { method: "POST", headers: { "X-Device-Token": "x" }, body: { texts: ["a"] } }))).status, 401);
+});
+
+test("sync: comandos resolvidos no ESP32 aparecem nas conversas do painel; cfg leva a versao da voz", async () => {
+  await api(req("/api/settings", { method: "POST", headers: { cookie, "Content-Type": "application/json" }, body: { voice: "pt-BR-FranciscaNeural" } }));
+  const r = await (await api(req("/api/sync", { method: "POST", headers: DEV, body: { st: { cv: 1, lc: [[1795000000, "que horas são", "Agora são 15 horas e 32 minutos."]] } } }))).json();
+  assert.equal(r.cfg.vv, "pt-BR-FranciscaNeural|+0%");
+  const st = await (await api(req("/api/state", { headers: { cookie } }))).json();
+  const last = st.conversations[st.conversations.length - 1];
+  assert.equal(last.via, "esp32");
+  assert.equal(last.user, "que horas são");
 });
