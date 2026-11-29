@@ -20,6 +20,8 @@ struct Head {
   bool listen = false;
   String actions;        // X-Actions (base64url de JSON)
   String textId;         // X-Text-Id
+  String clipSizes;      // X-Clip-Sizes (lote de frases para a flash)
+  String via;            // X-Via: regra, groq ou gemini (so para o log)
 };
 
 class Netlify {
@@ -57,6 +59,13 @@ public:
     return false;
   }
 
+  /** Espera o 1o byte da resposta por ate `ms`. false = ainda nada (o Jarvis pode dizer "Um momento."). */
+  bool waitData(uint32_t ms) {
+    uint32_t t0 = millis();
+    while (millis() - t0 < ms) { if (c.available()) return true; if (!c.connected()) return true; delay(5); }
+    return false;
+  }
+
   /** Le status e cabecalhos. */
   bool readHead(Head& h, uint32_t timeoutMs = 30000) {
     h = Head();
@@ -77,6 +86,8 @@ public:
       else if (k == "x-listen") h.listen = v == "1";
       else if (k == "x-actions") h.actions = v;
       else if (k == "x-text-id") h.textId = v;
+      else if (k == "x-clip-sizes") h.clipSizes = v;
+      else if (k == "x-via") h.via = v;
     }
     cur = h;
     remaining = h.chunked ? 0 : h.length;

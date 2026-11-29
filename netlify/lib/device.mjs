@@ -21,6 +21,13 @@ export async function storeSpeech(parts) {
   await setJSON(`speech/${slot}`, { id, parts, ts: Date.now() });
   return id;
 }
+/** Igual ao storeSpeech, mas o id sai na hora e a gravacao roda em paralelo com a voz
+ *  (o ESP32 so pede a parte 2 depois de tocar a 1a inteira). */
+export function storeSpeechNow(parts) {
+  const slot = Math.floor(Math.random() * 8);
+  const id = `${slot}${uid().slice(0, 6)}`;
+  return { id, saved: setJSON(`speech/${slot}`, { id, parts, ts: Date.now() }) };
+}
 export async function loadSpeech(id) {
   const s = await getJSON(`speech/${String(id)[0]}`, null);
   return s && s.id === id ? s.parts : null;

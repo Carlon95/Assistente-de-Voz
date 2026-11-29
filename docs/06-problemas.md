@@ -17,5 +17,9 @@
 | LED não acende | Na DevKitC-1 v1.1, mude `PIN_RGB_LED` para 38 |
 | Painel diz “ESP32 nunca conectou” | Veja o monitor serial: sem mensagens de erro de token ou de Netlify, ele sincroniza em até 3 min depois de ligar |
 | A IA responde “chave do Gemini não configurada” | Cole a chave em **Sistema → Chaves de API** |
+| Ele corta a sua frase no meio | Aumente `END_SILENCE_MS` em `config.h` (750 → 900) e grave de novo |
+| Diz “Um momento” com frequência | A nuvem está lenta. Confira o Wi-Fi; no painel, deixe **Respostas rápidas** ligado |
+| “Frases locais” parado em ⏳ | Veja o monitor serial (`Frases locais: lote falhou`). Confira o `DEVICE_TOKEN`; ele tenta de novo a cada minuto |
+| Entendeu “timer” ou “alarme” errado | Os comandos locais estão em `local_intents.h`. Na dúvida, ele manda o pedido para a IA |
 
 Não achou o seu problema? Abra uma **Issue** aqui no GitHub com o que aparece no monitor serial.

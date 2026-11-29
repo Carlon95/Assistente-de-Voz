@@ -1,7 +1,8 @@
 # 🤖 J.A.R.V.I.S. — Assistente de voz com IA, feito do zero
 
 Assistente de voz caseiro com **ESP32-S3**: você diz **“Jarvis”** e fala, sem apertar nada.
-O ESP32 cuida da escuta e dos alarmes, e a inteligência roda num servidor **gratuito** no Netlify.
+O ESP32 cuida da escuta, dos alarmes e dos comandos do dia a dia, que ele responde **sozinho, na hora**.
+O resto vai para a nuvem, sempre pelo caminho mais rápido: regras diretas, Groq ou Gemini, num servidor **gratuito** no Netlify.
 **R$ 0 por mês de servidor.**
 
 <p align="center"><img src="docs/img/capa.jpg" width="270" alt="Jarvis"> &nbsp; <img src="hardware/caixa-3d/caixa_montada.png" width="420" alt="Caixa 3D"></p>
@@ -10,7 +11,8 @@ O ESP32 cuida da escuta e dos alarmes, e a inteligência roda num servidor **gra
 
 ## O que ele faz
 - 🗣️ **Acorda com “Jarvis”**: o reconhecimento roda no próprio chip, sem internet. Com o cancelamento de eco, dá para interromper o Jarvis no meio da fala.
-- 🧠 **Conversa com IA** (Gemini), respondendo com voz neural em português.
+- ⚡ **Respostas instantâneas** para hora, data, volume, timers e alarmes: o próprio ESP32 entende e responde com frases guardadas na memória.
+- 🧠 **Conversa com IA**: o Groq (gpt-oss-20b) responde perguntas em menos tempo, e o Gemini entra só quando precisa de ferramentas. Voz neural em português.
 - 🎵 **Spotify**: “toca Coldplay”, “pausa”, “próxima”.
 - 💡 **Casa inteligente** (SmartLife/Tuya): “liga a luz da sala”.
 - ⏰ **Alarmes, lembretes e timers**, que tocam mesmo sem Wi-Fi.
@@ -38,14 +40,22 @@ O ESP32 cuida da escuta e dos alarmes, e a inteligência roda num servidor **gra
  ESP32-S3 ── palavra "Jarvis", eco, ruído e fim da fala (offline)
      │        alarmes · lembretes · timers · rotinas (offline)
      ├──► Groq Whisper ........ voz → texto (grátis)
-     └──► Netlify (grátis) .... Gemini + ferramentas → resposta em voz (MP3)
-                                 Spotify · casa · Bíblia · clima · painel
+     │
+     ├─ hora, data, volume, timer, alarme, "para"
+     │     └──► o próprio ESP32 responde (frases na flash, sem IA)      ⚡ mais rápido
+     │
+     └──► Netlify (grátis) escolhe o caminho:
+           ├─ regra direta ...... música, casa, clima, notícias, Bíblia, rotinas, listas
+           ├─ Groq gpt-oss-20b .. perguntas e conversa
+           └─ Gemini + ferramentas  lembretes com data e pedidos mais complexos
+                 └──► resposta em voz (MP3), tocada enquanto chega
 ```
 
 ## Estrutura do repositório
 ```
 firmware/jarvis_s3/           sketch da Arduino IDE (abra o jarvis_s3.ino)
 firmware/srmodels_jarvis.bin  modelo de voz da palavra "Jarvis"
+firmware/tests/               teste no PC dos comandos locais (g++)
 hardware/caixa-3d/            STL e imagens da caixa
 netlify/ e public/            servidor e painel (deploy no Netlify)
 docs/                         tutoriais

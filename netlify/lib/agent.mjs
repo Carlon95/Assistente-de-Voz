@@ -7,11 +7,12 @@ import { bible, loadYv, verseOfDay } from "./youversion.mjs";
 import { weatherSpoken, newsSpoken, quotesSpoken, wikiSummary } from "./info.mjs";
 import * as A from "./assistant.mjs";
 import { alarmsOf, timersOf, remindersOf } from "./device.mjs";
+import { routeDirect, needsTools, groqChat } from "./fastpath.mjs";
 
 export const DEFAULT_SETTINGS = { user_name: "", voice: "pt-BR-AntonioNeural", rate: "+0%", city: "São Paulo", latitude: "-23.5505", longitude: "-46.6333",
   briefing_weather: true, briefing_alarms: true, briefing_reminders: true, briefing_dates: true, briefing_plan: true, briefing_plan_full: true,
   briefing_verse: true, briefing_quotes: false, briefing_news: false, news_topic: "",
-  wake_enabled: true, wake_sensitive: false, barge_in: true, follow_up: true };
+  wake_enabled: true, wake_sensitive: false, barge_in: true, follow_up: true, fast_brain: true };
 export const loadSettings = async () => ({ ...DEFAULT_SETTINGS, ...(await getJSON("settings", {})) });
 
 const S = (d) => ({ type: "STRING", description: d }), I = (d) => ({ type: "INTEGER", description: d });
@@ -180,28 +181,46 @@ export async function runTurn(text, st = {}, opts = {}) {
     return { reply: out.spoken, actions: out.actions, listen: false };
   }
   const history = opts.depth ? [] : await getJSON("history", []);
-  const contents = history.flatMap(([u, m]) => [{ role: "user", parts: [{ text: u }] }, { role: "model", parts: [{ text: m }] }]);
-  contents.push({ role: "user", parts: [{ text }] });
-  const g = await gemini(contents, st);
-  let reply = "", actions = [];
-  if (g.error) {
-    await logEvent("agente", g.error, "error");
-    reply = g.error.includes("não configurada") ? g.error : "Perdão, senhor, não consegui falar com a inteligência artificial agora.";
-  } else {
-    const parts = g.json.candidates?.[0]?.content?.parts || [];
-    const calls = parts.filter((p) => p.functionCall);
-    const outs = await Promise.all(calls.map(async (p) => {
-      try { return await execTool(p.functionCall.name, p.functionCall.args || {}, { st, depth: opts.depth || 0 }); }
-      catch (e) { await logEvent("agente", `${p.functionCall.name}: ${e.message}`, "error"); return { spoken: "Tive um problema ao executar isso.", actions: [] }; }
-    }));
-    actions = outs.flatMap((o) => o.actions || []);
-    reply = outs.length ? outs.map((o) => o.spoken).filter(Boolean).join(" ") : parts.map((p) => p.text || "").join("");
+  let reply = "", actions = [], via = "";
+
+  // 1) regra direta (sem IA)  2) Groq para conversa  3) Gemini + ferramentas
+  const direct = await routeDirect(text, st, { briefing, runRoutine: (r, c) => runRoutine(r, { ...c, depth: opts.depth || 0 }) }).catch(async (e) => {
+    await logEvent("agente", `regra: ${e.message}`, "error"); return null;
+  });
+  if (direct) ({ reply, actions, via } = direct);
+  if (!via && !needsTools(text) && (await loadSettings()).fast_brain !== false) {
+    const g = await groqChat(text, history, st);
+    if (g.reply) { reply = g.reply; via = "groq"; }
+    else await logEvent("agente", `${g.error}; usando o Gemini`, "warn");
+  }
+  if (!via) {
+    via = "gemini";
+    const contents = history.flatMap(([u, m]) => [{ role: "user", parts: [{ text: u }] }, { role: "model", parts: [{ text: m }] }]);
+    contents.push({ role: "user", parts: [{ text }] });
+    const g = await gemini(contents, st);
+    if (g.error) {
+      await logEvent("agente", g.error, "error");
+      reply = g.error.includes("não configurada") ? g.error : "Perdão, senhor, não consegui falar com a inteligência artificial agora.";
+    } else {
+      const parts = g.json.candidates?.[0]?.content?.parts || [];
+      const calls = parts.filter((p) => p.functionCall);
+      const outs = await Promise.all(calls.map(async (p) => {
+        try { return await execTool(p.functionCall.name, p.functionCall.args || {}, { st, depth: opts.depth || 0 }); }
+        catch (e) { await logEvent("agente", `${p.functionCall.name}: ${e.message}`, "error"); return { spoken: "Tive um problema ao executar isso.", actions: [] }; }
+      }));
+      actions = outs.flatMap((o) => o.actions || []);
+      reply = outs.length ? outs.map((o) => o.spoken).filter(Boolean).join(" ") : parts.map((p) => p.text || "").join("");
+    }
   }
   reply = reply.replace(/[*#`_]+/g, "").trim() || "Desculpe, não entendi. Pode repetir?";
-  if (!opts.depth) {
+  const secs = ((Date.now() - t0) / 1000).toFixed(1);
+  // historico e log depois da resposta (o voice.mjs entrega o MP3 sem esperar estas gravacoes)
+  const persist = async () => {
+    if (opts.depth) return;
     await setJSON("history", [...history, [text, reply.slice(0, 500)]].slice(-6));
-    await update("convs", [], (c) => { c.push({ ts: Date.now(), user: text, reply: reply.slice(0, 1200) }); c.splice(0, Math.max(0, c.length - 40)); });
-    await logEvent("voz", `Você: ${text} | Jarvis: ${reply.slice(0, 140)} (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
-  }
-  return { reply, actions, listen: /\?\s*$/.test(reply) && !actions.length };
+    await update("convs", [], (c) => { c.push({ ts: Date.now(), user: text, reply: reply.slice(0, 1200), via }); c.splice(0, Math.max(0, c.length - 40)); });
+    await logEvent("voz", `Você: ${text} | Jarvis: ${reply.slice(0, 140)} (${via}, ${secs}s)`);
+  };
+  if (!opts.defer) await persist();
+  return { reply, actions, via, persist: opts.defer ? persist : async () => {}, listen: /\?\s*$/.test(reply) && !actions.length };
 }

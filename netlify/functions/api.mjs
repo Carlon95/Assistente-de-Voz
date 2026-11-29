@@ -14,8 +14,8 @@ import { loadDevice, queue, sayOnDevice, saveDeviceState, isOnline, alarmsOf, re
 const T0 = Date.now();
 const json = (d, status = 200, headers = {}) => new Response(JSON.stringify(d), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers } });
 const redirect = (to, headers = {}) => new Response(null, { status: 302, headers: { Location: to, ...headers } });
-const SECRET_KEYS = ["groq_api_key", "gemini_api_key", "gemini_model", "stt_model", "tuya_access_id", "tuya_access_secret", "tuya_host", "smart_webhook_url", "spotify_client_id", "spotify_client_secret"];
-const PLAIN_SECRETS = new Set(["gemini_model", "stt_model", "tuya_host", "smart_webhook_url", "spotify_client_id"]);
+const SECRET_KEYS = ["groq_api_key", "gemini_api_key", "gemini_model", "chat_model", "stt_model", "tuya_access_id", "tuya_access_secret", "tuya_host", "smart_webhook_url", "spotify_client_id", "spotify_client_secret"];
+const PLAIN_SECRETS = new Set(["gemini_model", "chat_model", "stt_model", "tuya_host", "smart_webhook_url", "spotify_client_id"]);
 const bumpCfg = () => setJSON("cfg_v", { v: Date.now() });
 const remember = (key, text) => setJSON(`spoken/${key}`, String(text || ""));
 async function speak(text) { await remember("last", text); await sayOnDevice(text, splitForTts); }
@@ -23,14 +23,22 @@ async function speak(text) { await remember("last", text); await sayOnDevice(tex
 // ------------------------------------------------------------------ ESP32
 async function deviceSync(req) {
   const body = await req.json().catch(() => ({}));
-  const { queue: q, hot } = await saveDeviceState(body.st || {}, true);
+  const { lc, ...st } = body.st || {};
+  const { queue: q, hot } = await saveDeviceState(st, true);
+  if (Array.isArray(lc) && lc.length) {                // comandos que o ESP32 resolveu sozinho (hora, timer...)
+    await update("convs", [], (c) => {
+      for (const [ts, user, reply] of lc.slice(-4)) c.push({ ts: ts > 1.7e9 ? ts * 1000 : Date.now(), user: String(user || ""), reply: String(reply || ""), via: "esp32" });
+      c.splice(0, Math.max(0, c.length - 40));
+    });
+  }
   const cv = (await getJSON("cfg_v", { v: 1 })).v;
   const out = { q, hot, next: hot ? 10 : 180, t: Math.floor(Date.now() / 1000) };
   if (+body.st?.cv !== cv) {
     const sec = await getJSON("secrets", {});
     const s = await loadSettings();
     out.cfg = { v: cv, gk: sec.groq_api_key || process.env.GROQ_API_KEY || "", sm: sec.stt_model || "whisper-large-v3-turbo", rt: await A.routineSchedule(),
-      we: !!s.wake_enabled, ws: !!s.wake_sensitive, bi: !!s.barge_in, fu: !!s.follow_up };
+      we: !!s.wake_enabled, ws: !!s.wake_sensitive, bi: !!s.barge_in, fu: !!s.follow_up,
+      vv: `${s.voice || ""}|${s.rate || ""}` };   // versao da voz: o ESP32 refaz as frases da flash quando muda
   }
   return json(out);
 }
@@ -48,7 +56,7 @@ async function state(url) {
   }));
   return json({
     device: { online: isOnline(dev), last_seen_ago: ago, ip: st.ip, uptime: st.up, heap: st.heap, min_heap: st.minh, psram: st.psram, rssi: st.rssi, fw: st.fw, busy: !!st.busy,
-      wake: !!st.wake, muted: !!st.muted, wakes: st.wakes || 0,
+      wake: !!st.wake, muted: !!st.muted, wakes: st.wakes || 0, clips: st.vc ?? null,
       queue: (dev.queue || []).length, volume: st.vol },
     alarms: alarmsOf(st), timers: timersOf(st).map((t) => ({ ...t, left: Math.max(0, t.left - (ago || 0)) })),
     notes: ((await getJSON("lists", {})).notas || []).filter((i) => !i.done).map((i) => i.text),
